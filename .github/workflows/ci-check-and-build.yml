@@ -1,0 +1,73 @@
+name: CI Check and Build (Nokia G-140W-F)
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      build_firmware:
+        description: "Run full OpenWrt EN751221 cloud build (slow, ~45-60 min)"
+        required: false
+        default: false
+        type: boolean
+      openwrt_ref:
+        description: "OpenWrt commit/branch to test patch against"
+        required: false
+        default: "dad8b7a1014e362f79dc80c8f76438d6b224a28b"
+        type: string
+
+jobs:
+  validate:
+    name: Validate Scripts, Configs & Patch
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check shell script syntax (sh -n / bash -n)
+        run: |
+          sh -n device/device.sh
+          sh -n scripts/probe-stock-ont.sh
+          bash -n scripts/build-g140wf.sh
+          for f in files/etc/uci-defaults/*; do
+            sh -n "$f"
+          done
+
+      - name: Verify EN751221 target & patch sanity
+        run: |
+          grep -qx 'CONFIG_TARGET_econet=y' configs/g140wf.diffconfig
+          grep -qx 'CONFIG_TARGET_econet_en751221=y' configs/g140wf.diffconfig
+          grep -qx 'CONFIG_TARGET_econet_en751221_DEVICE_nokia_g140w-f=y' configs/g140wf.diffconfig
+          if grep -q 'en7528\|g2425g' configs/g140wf.diffconfig; then
+            echo "ERROR: en7528/g2425g options must not be in G-140W-F diffconfig"
+            exit 1
+          fi
+          grep -q 'compatible = "nokia,g140w-f", "econet,en751221";' dts/en751221_nokia_g140w-f.dts
+          git apply --stat openwrt-patches/0001-econet-en751221-add-Nokia-G-140W-F.patch
+
+  build-firmware:
+    name: Build OpenWrt EN751221 Image (Manual)
+    if: github.event_name == 'workflow_dispatch' && inputs.build_firmware == true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install OpenWrt build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang flex bison g++ gawk \
+            gcc-multilib g++-multilib gettext git libncurses5-dev libssl-dev \
+            python3-setuptools rsync swig unzip zlib1g-dev file wget \
+            xsltproc libxml-parser-perl device-tree-compiler
+
+      - name: Run build-g140wf.sh
+        env:
+          OPENWRT_REF: ${{ inputs.openwrt_ref }}
+        run: ./scripts/build-g140wf.sh
+
+      - name: Upload built images
+        uses: actions/upload-artifact@v4
+        with:
+          name: absnet-nokia-g140w-f-images
+          path: openwrt/bin/targets/econet/en751221/*g140w-f*

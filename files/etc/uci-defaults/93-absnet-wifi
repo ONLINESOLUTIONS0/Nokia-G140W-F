@@ -1,0 +1,47 @@
+#!/bin/sh
+# ABSNet first-boot Wi-Fi defaults: enable radios on boot with IN country code and default key 12345678
+# (applies only when radios are unconfigured / still at OpenWrt disabled defaults).
+
+changed=0
+for dev in $(uci -q show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.=]*\)=wifi-device$/\1/p'); do
+	disabled=$(uci -q get wireless."$dev".disabled)
+	if [ "$disabled" = "1" ] || [ -z "$disabled" ]; then
+		uci set wireless."$dev".disabled='0'
+		changed=1
+	fi
+	if [ -z "$(uci -q get wireless."$dev".country)" ]; then
+		uci set wireless."$dev".country='IN'
+		changed=1
+	fi
+done
+
+for iface in $(uci -q show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.=]*\)=wifi-iface$/\1/p'); do
+	dev=$(uci -q get wireless."$iface".device)
+	band=$(uci -q get wireless."$dev".band 2>/dev/null)
+	ssid=$(uci -q get wireless."$iface".ssid)
+	enc=$(uci -q get wireless."$iface".encryption)
+	key=$(uci -q get wireless."$iface".key)
+
+	if [ -z "$ssid" ] || [ "$ssid" = "OpenWrt" ]; then
+		if [ "$band" = "5g" ]; then
+			uci set wireless."$iface".ssid='ABSNet-5G'
+		else
+			uci set wireless."$iface".ssid='ABSNet-2.4G'
+		fi
+		changed=1
+	fi
+
+	if [ -z "$key" ] && { [ -z "$enc" ] || [ "$enc" = "none" ]; }; then
+		uci set wireless."$iface".encryption='psk2'
+		uci set wireless."$iface".key='12345678'
+		changed=1
+	fi
+
+	if [ "$(uci -q get wireless."$iface".disabled)" = "1" ]; then
+		uci set wireless."$iface".disabled='0'
+		changed=1
+	fi
+done
+
+[ "$changed" = "1" ] && uci commit wireless
+exit 0

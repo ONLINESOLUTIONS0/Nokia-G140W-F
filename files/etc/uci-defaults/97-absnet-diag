@@ -1,0 +1,8 @@
+#!/bin/sh
+# Default LuCI Network -> Diagnostics targets to google.com
+[ "$(uci -q get luci.diag)" = "internal" ] || uci set luci.diag='internal'
+uci set luci.diag.dns='google.com'
+uci set luci.diag.ping='google.com'
+uci set luci.diag.route='google.com'
+uci commit luci
+exit 0

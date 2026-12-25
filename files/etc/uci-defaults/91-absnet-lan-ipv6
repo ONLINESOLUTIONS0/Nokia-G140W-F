@@ -1,0 +1,6 @@
+#!/bin/sh
+# Assign a /64 prefix to LAN so ISPs delegating a single /64 still work for LAN SLAAC/DHCPv6.
+[ "$(uci -q get network.lan.ip6assign)" = "60" ] || exit 0
+uci -q set network.lan.ip6assign='64'
+uci -q commit network
+exit 0

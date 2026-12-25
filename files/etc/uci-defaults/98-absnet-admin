@@ -1,0 +1,32 @@
+#!/bin/sh
+# ABSNet restricted customer portal account ("admin" / web-only, /bin/false shell lock).
+grep -q '^admin:' /etc/group 2>/dev/null || echo 'admin:x:1000:' >> /etc/group
+grep -q '^admin:' /etc/passwd 2>/dev/null || echo 'admin:x:1000:1000:ABSNet Customer:/var:/bin/false' >> /etc/passwd
+if ! grep -q '^admin:' /etc/shadow 2>/dev/null; then
+	echo 'admin:!:0:0:99999:7:::' >> /etc/shadow
+fi
+
+if ! uci -q get rpcd.absnet_admin >/dev/null; then
+	uci set rpcd.absnet_admin='login'
+	uci set rpcd.absnet_admin.username='admin'
+	uci set rpcd.absnet_admin.password='$p$admin'
+	uci add_list rpcd.absnet_admin.read='absnet-customer'
+	uci add_list rpcd.absnet_admin.write='absnet-customer'
+	uci commit rpcd
+fi
+
+if [ -f /etc/absnet-pw-hashes ]; then
+	. /etc/absnet-pw-hashes
+	if [ -n "${ABSNET_ROOT_PW_HASH:-}" ]; then
+		awk -F: -v OFS=: -v h="$ABSNET_ROOT_PW_HASH" '$1=="root"{$2=h} {print}' /etc/shadow > /tmp/sh.new && mv /tmp/sh.new /etc/shadow && chmod 600 /etc/shadow
+	fi
+	if [ -n "${ABSNET_ADMIN_PW_HASH:-}" ]; then
+		awk -F: -v OFS=: -v h="$ABSNET_ADMIN_PW_HASH" '$1=="admin"{$2=h} {print}' /etc/shadow > /tmp/sh.new && mv /tmp/sh.new /etc/shadow && chmod 600 /etc/shadow
+	fi
+fi
+
+if grep -q '^admin:!:' /etc/shadow 2>/dev/null; then
+	printf 'admin\nadmin\n' | passwd admin >/dev/null 2>&1
+fi
+
+exit 0
