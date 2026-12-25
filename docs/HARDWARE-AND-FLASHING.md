@@ -35,10 +35,29 @@ If running on another batch of G-140W-F, capture and verify your unit first:
 
 ---
 
-## 4. Flashing Procedure (`initramfs` -> `sysupgrade`)
+## 4. Network-Only Two-Stage Flashing (No UART Cable Required)
+
+When Stock Telnet/SSH (`ONTUSER`) is enabled (for example via unlocked `.cfg`), you can install ABSNet OS over Ethernet without opening the router:
+
+1. **Phase 1 (Stock `192.168.1.1` -> Slot B `initramfs`):**
+   Run `sh install.sh -y --base-url http://<PC_LAN_IP>:<PORT>` (or click **Start Installation** in `ABSNet-Router-Installer.exe`):
+   - Extracts your router's own stock `bootram` from `/dev/mtd2` (`"linux"`) cleanly on the device.
+   - Composes a `2RDH` + `bootram` RAM-boot `initramfs` image (`g140wf-flash compose`) and flashes unused Slot B (`/dev/mtd4` `"image1"`) with read-back SHA-256 verification.
+   - Arms a **one-shot trial boot** (`commit=0, next_active=1`) so Slot A stock firmware remains 100% untouched (power-cycling automatically restores Slot A stock if needed).
+2. **Phase 2 (RAM-booted `initramfs` `192.168.1.254` -> Slot A `sysupgrade`):**
+   - Wait ~90 seconds for `initramfs` to come up on `192.168.1.254` (`lan1`-`lan3`, SSH `root` / temporary password `absnet`).
+   - Upload `openwrt-econet-en751221-nokia_g140w-f-squashfs-sysupgrade.bin` to `/tmp` and run:
+     ```sh
+     sysupgrade -n /tmp/openwrt-econet-en751221-nokia_g140w-f-squashfs-sysupgrade.bin
+     ```
+   - `nokia.sh` preserves `bootram`, creates the `calibration` UBI volume from `config` (`mtd6`), installs full **ABSNet OS** into Slot A (`tclinux_kernel` + `ubi`), and commits Slot A (`en75_chboot openwrt`).
+
+---
+
+## 5. Alternative: UART `initramfs` -> `sysupgrade`
 
 1. Connect 3.3V UART (`115200 8n1` TX/RX/GND only) to interrupt `tcboot` (`bldr>`).
-2. Load `openwrt-econet-en751221-nokia_g140w-f-initramfs-vmlinuz.bin` into RAM at `0x80020000` (`xmdm 80020000 <hex_size>` or TFTP) and `jump 80020000`.
+2. Load `openwrt-econet-en751221-nokia_g140w-f-initramfs-kernel.bin` into RAM at `0x80020000` (`xmdm 80020000 <hex_size>` or TFTP) and `jump 80020000`.
 3. From RAM-booted OpenWrt (`192.168.1.254`), upload `openwrt-econet-en751221-nokia_g140w-f-squashfs-sysupgrade.bin` to `/tmp` and run:
    ```sh
    sysupgrade -n /tmp/openwrt-econet-en751221-nokia_g140w-f-squashfs-sysupgrade.bin

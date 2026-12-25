@@ -1,0 +1,20 @@
+#!/bin/sh
+# Configure temporary SSH access ONLY on RAM-booted initramfs recovery/installer builds
+# (never on flash-booted Stage A sysupgrade builds, where /dev/ubiblock or /rom is mounted).
+
+grep -q '^/dev/ubiblock' /proc/mounts 2>/dev/null && exit 0
+grep -q ' /rom ' /proc/mounts 2>/dev/null && exit 0
+
+if grep -q '^root::' /etc/shadow 2>/dev/null; then
+	printf 'absnet\nabsnet\n' | passwd root >/dev/null 2>&1
+fi
+
+uci -q batch <<'UCI'
+set dropbear.@dropbear[0].enable='1'
+set dropbear.@dropbear[0].PasswordAuth='on'
+set dropbear.@dropbear[0].RootPasswordAuth='on'
+set dropbear.@dropbear[0].RootLogin='on'
+commit dropbear
+UCI
+
+exit 0

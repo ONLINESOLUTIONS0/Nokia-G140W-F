@@ -8,10 +8,20 @@ on:
   workflow_dispatch:
     inputs:
       build_firmware:
-        description: "Run full OpenWrt EN751221 cloud build (builds sysupgrade.bin + initramfs)"
+        description: "Run OpenWrt EN751221 cloud build"
         required: false
         default: false
         type: boolean
+      stage_b_only:
+        description: "Fast build: rebuild Stage B (initramfs + g140wf-flash + install.sh) and reuse Stage A sysupgrade from base_release"
+        required: false
+        default: false
+        type: boolean
+      base_release:
+        description: "Existing release tag supplying sysupgrade.bin when stage_b_only=true"
+        required: false
+        default: "absnet-g140wf-r5"
+        type: string
       openwrt_ref:
         description: "OpenWrt base commit matching PR #26932"
         required: false
@@ -28,21 +38,26 @@ permissions:
 
 jobs:
   validate:
-    name: Validate Scripts, Configs & Patches
+    name: Validate Scripts, Configs, Patches & Go Tool
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
 
       - name: Check shell script syntax (sh -n / bash -n)
         run: |
           sh -n device/device.sh
           sh -n scripts/probe-stock-ont.sh
+          sh -n installer/install.sh
           bash -n scripts/build-g140wf.sh
           for f in files/etc/uci-defaults/*; do
             sh -n "$f"
           done
 
-      - name: Verify EN751221 target & patch sanity
+      - name: Verify EN751221 target, patch sanity & static Go flasher build
         run: |
           for cfg in configs/g140wf.diffconfig configs/g140wf-initramfs.diffconfig; do
             grep -qx 'CONFIG_TARGET_econet=y' "$cfg"
@@ -58,6 +73,7 @@ jobs:
           for p in openwrt-patches/*.patch; do
             git apply --stat "$p"
           done
+          (cd tools/g140wf-flash && go vet ./... && GOOS=linux GOARCH=mips GOMIPS=softfloat CGO_ENABLED=0 go build -o /tmp/g140wf-flash . && file /tmp/g140wf-flash)
 
   build-firmware:
     name: Build OpenWrt EN751221 Image (Manual)
@@ -65,6 +81,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
 
       - name: Maximize runner disk space for OpenWrt build
         run: |
@@ -79,9 +99,24 @@ jobs:
             python3-setuptools rsync swig unzip zlib1g-dev file wget \
             xsltproc libxml-parser-perl device-tree-compiler perl
 
+      - name: Reuse Stage A sysupgrade from base release (stage_b_only)
+        if: inputs.stage_b_only == true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p dist
+          gh release download "${{ inputs.base_release }}" \
+            -p '*g140w-f*squashfs-sysupgrade.bin' \
+            -p 'SHA256SUMS' \
+            -D dist
+          (cd dist && grep 'squashfs-sysupgrade.bin' SHA256SUMS | sha256sum -c -)
+          rm -f dist/SHA256SUMS
+
       - name: Run build-g140wf.sh
         env:
           OPENWRT_REF: ${{ inputs.openwrt_ref }}
+          BUILD_STAGE: ${{ inputs.stage_b_only == true && 'b' || 'all' }}
+          RELEASE_TAG: "absnet-g140wf-r${{ github.run_number }}"
         run: bash scripts/build-g140wf.sh
 
       - name: Upload built images as Artifact
@@ -99,4 +134,4 @@ jobs:
           gh release create "$TAG" dist/* \
             --prerelease \
             --title "ABSNet G-140W-F Pre-release ($TAG)" \
-            --notes "Automated OpenWrt EN751221 build for Nokia G-140W-F (256 MiB DDR3, bootram + MCM MT7530 + RT30xxEEPROM)."
+            --notes "Automated OpenWrt EN751221 build for Nokia G-140W-F (256 MiB DDR3, bootram + MCM MT7530 + RT30xxEEPROM, Network/Telnet 2-stage flasher + UART initramfs)."
