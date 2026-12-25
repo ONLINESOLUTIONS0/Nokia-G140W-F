@@ -1,5 +1,6 @@
-# ABSNet OS diffconfig for Nokia G-140W-F (EcoNet EN751221, Big-Endian MIPS 24Kc)
-# NOTE: Do NOT reuse Nokia G-2425G-A (econet/en7528, mipsel) images or binaries on this device.
+# ABSNet OS SquashFS+UBI sysupgrade diffconfig for Nokia G-140W-F (EcoNet EN751221, Big-Endian MIPS)
+# Built without INITRAMFS so full UI + VPN + storage fits comfortably inside the 27 MiB UBI partition.
+# Use configs/g140wf-initramfs.diffconfig for the RAM-boot initramfs recovery/installer image.
 
 CONFIG_TARGET_econet=y
 CONFIG_TARGET_econet_en751221=y
@@ -9,7 +10,10 @@ CONFIG_TARGET_PREINIT_IP="192.168.1.254"
 # Keep cortex feed out of runtime /etc/apk/repositories.d/distfeeds.list
 # CONFIG_FEED_cortex is not set
 
-# Wi-Fi drivers for Nokia G-140W-F (MT7603E 2.4 GHz + MT7662 5 GHz) + roaming
+# NAND + UBI tools needed by nokia.sh / en75_chboot
+CONFIG_PACKAGE_nand-utils=y
+
+# Wi-Fi drivers for Nokia G-140W-F (MT7603E 2.4 GHz + MT7612E/MT7662 5 GHz) + roaming
 CONFIG_PACKAGE_kmod-mt7603=y
 CONFIG_PACKAGE_kmod-mt76x2=y
 CONFIG_PACKAGE_wpad-mbedtls=y

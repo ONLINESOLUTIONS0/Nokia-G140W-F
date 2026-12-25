@@ -1,0 +1,962 @@
+From 71a7e4569a61bc6d149aadfcafabc0ac8d59a75c Mon Sep 17 00:00:00 2001
+From: Caleb James DeLisle <cjd@cjdns.fr>
+Date: Wed, 9 Sep 2026 00:47:24 +0000
+Subject: [PATCH] econet: en751221: add DSA support
+
+EN751221 chips are divided into two broad categories, those which
+have an MCM switch connected (usually having a "G" in the name)
+and those which don't. All EN751221 chips have a switch on die, this
+switch has 3x 10/100 ports and 1x gigabit port. The "G" chips have
+this switch set to 'passthrough' mode and all switching is done on
+the external MCM switch which has 5x gigabit ports.
+
+Add support for both G and FE chips, tested on:
+nokia_g240g-e smartfiber_xp8421-b tplink_archer-vr1200v-v2
+zyxel_pmg5617ga chinamobile_gs3101
+
+Signed-off-by: Caleb James DeLisle <cjd@cjdns.fr>
+---
+ package/kernel/econet-eth/Makefile            |  21 ++-
+ .../econet/base-files/etc/board.d/02_network  |  14 +-
+ target/linux/econet/dts/en751221.dtsi         | 159 ++++++++++++------
+ target/linux/econet/dts/en751221_generic.dts  |  23 ++-
+ .../econet/dts/en751221_huawei_hg2821t-u.dts  |  18 +-
+ .../econet/dts/en751221_nokia_g240g-e.dts     |  19 ++-
+ .../dts/en751221_smartfiber_xp8421-b.dts      |  19 ++-
+ .../dts/en751221_tplink_archer-vr1200v-v2.dts |  23 ++-
+ .../econet/dts/en751221_zyxel_pmg5617ga.dts   |  23 ++-
+ target/linux/econet/dts/en751221g.dtsi        | 133 +++++++++++++++
+ target/linux/econet/dts/en7526f.dtsi          |  18 ++
+ .../econet/dts/en7526f_chinamobile_gs3101.dts |  17 ++
+ target/linux/econet/en751221/config-6.18      |  25 ++-
+ target/linux/econet/en751221/target.mk        |   2 +
+ target/linux/econet/en751627/config-6.18      |  13 ++
+ target/linux/econet/en7528/config-6.18        |   4 +-
+ ...16-net-dsa-add-regmap-irq-dependency.patch |  14 ++
+ 17 files changed, 472 insertions(+), 73 deletions(-)
+ create mode 100644 target/linux/econet/dts/en751221g.dtsi
+ create mode 100644 target/linux/econet/patches-6.18/916-net-dsa-add-regmap-irq-dependency.patch
+
+diff --git a/package/kernel/econet-eth/Makefile b/package/kernel/econet-eth/Makefile
+index f3c7c37d7ef414..bb29c6c9c1215f 100644
+--- a/package/kernel/econet-eth/Makefile
++++ b/package/kernel/econet-eth/Makefile
+@@ -5,13 +5,23 @@ PKG_RELEASE:=1
+ 
+ PKG_SOURCE_PROTO:=git
+ PKG_SOURCE_URL:=https://github.com/cjdelisle/econet_eth.git
+-PKG_MIRROR_HASH:=ea8402a4eba5e593a799f63ee4793486520837f0f659f34962e436eefd7c1945
+-PKG_SOURCE_DATE:=2026-07-21
+-PKG_SOURCE_VERSION:=3ba0abe30cfa0dc1e76e41218140bc061be131fb
++PKG_SOURCE_DATE:=2026-12-04
++PKG_MIRROR_HASH:=b36bd01ada4c45440e6bb4a162aee0a628f9476646c9f1672db7adc1c6a8f5ed
++PKG_SOURCE_VERSION:=b0c6ac305ba0f9c4c2307c877022717213340d1a
+ 
+ include $(INCLUDE_DIR)/kernel.mk
+ include $(INCLUDE_DIR)/package.mk
+ 
++define KernelPackage/econet-eth-mt7530
++  SUBMENU:=Network Devices
++  TITLE:=EcoNet EN751221 Ethernet Driver + MT7530 Switch
++  DEPENDS:=@TARGET_econet_en751221 +kmod-econet-eth
++  FILES:= $(PKG_BUILD_DIR)/mt7530.ko \
++    $(PKG_BUILD_DIR)/mt7530-mmio.ko \
++    $(PKG_BUILD_DIR)/mt7530-mdio.ko
++  AUTOLOAD:=$(call AutoLoad,90,mt7530 mt7530-mdio mt7530-mmio)
++endef
++
+ define KernelPackage/econet-eth
+   SUBMENU:=Network Devices
+   TITLE:=EcoNet EN751221 Ethernet Driver
+@@ -24,6 +34,10 @@ define KernelPackage/econet-eth/description
+   Out-of-tree ethernet driver for EcoNet EN751221 devices.
+ endef
+ 
++define KernelPackage/econet-eth-mt7530/description
++  Out-of-tree driver for EcoNet EN751221 MT7530 switch.
++endef
++
+ define Build/Prepare
+ 	$(call Build/Prepare/Default)
+ endef
+@@ -33,3 +47,4 @@ define Build/Compile
+ endef
+ 
+ $(eval $(call KernelPackage,econet-eth))
++$(eval $(call KernelPackage,econet-eth-mt7530))
+diff --git a/target/linux/econet/base-files/etc/board.d/02_network b/target/linux/econet/base-files/etc/board.d/02_network
+index 8bb6b25b0be106..42e860760a08af 100644
+--- a/target/linux/econet/base-files/etc/board.d/02_network
++++ b/target/linux/econet/base-files/etc/board.d/02_network
+@@ -6,17 +6,11 @@ econet_setup_interfaces()
+ {
+ 	local board="$1"
+ 
++	ucidef_set_interface_lan "lan1 lan2 lan3 lan4"
++
+ 	case "$board" in
+-	dasan,h660gm-a-airtel|\
+-	dasan,h660gm-a-generic|\
+-	econet,en7528-generic|\
+-	jiofiber,jcow407|\
+-	jiofiber,jcow414)
+-		ucidef_set_interface_lan "lan1 lan2 lan3 lan4"
+-		;;
+-	*)
+-		# The remaining boards have no DSA switch driver yet.
+-		ucidef_set_interface_lan "eth0"
++	tplink,archer-vr1200v-v2)
++		ucidef_set_interface_wan "wan"
+ 		;;
+ 	esac
+ }
+diff --git a/target/linux/econet/dts/en751221.dtsi b/target/linux/econet/dts/en751221.dtsi
+index e1a667f063c2cf..001ae958b2c00d 100644
+--- a/target/linux/econet/dts/en751221.dtsi
++++ b/target/linux/econet/dts/en751221.dtsi
+@@ -86,15 +86,14 @@
+ 
+ 	ethernet: ethernet@1fb50000 {
+ 		compatible = "econet,en751221-eth";
+-		reg = <0x1fb50000 0x10000>;
++		reg = <0x1fb50000 0x8000>;
+ 
+ 		resets = <&scuclk EN751221_FE_RST>,
+ 			 <&scuclk EN751221_FE_QDMA1_RST>,
+ 			 <&scuclk EN751221_FE_QDMA2_RST>,
+-			 <&scuclk EN751221_GSW_RST>,
+ 			 <&scuclk EN751221_XPON_MAC_RST>,
+ 			 <&scuclk EN751221_XPON_PHY_RST>;
+-		reset-names = "fe", "qdma0", "qdma1", "gsw",
++		reset-names = "fe", "qdma0", "qdma1",
+ 			      "xpon-mac", "xpon-phy";
+ 
+ 		#address-cells = <1>;
+@@ -122,62 +121,118 @@
+ 			status = "disabled";
+ 			phy-mode = "rgmii-rxid";
+ 		};
++	};
++
++	switch0: switch@1fb58000 {
++		compatible = "econet,en751221-switch";
++		reg = <0x1fb58000 0x8000>;
++		resets = <&scuclk EN751221_GSW_RST>;
++
++		#address-cells = <1>;
++		#size-cells = <0>;
+ 
+-		 mdio: mdio-bus {
++		ports {
+ 			#address-cells = <1>;
+ 			#size-cells = <0>;
+ 
+-			switch0: switch@1f {
+-				compatible = "mediatek,mt7530";
+-				#address-cells = <1>;
+-				#size-cells = <0>;
+-				reg = <0x1f>;
+-				mediatek,mcm;
+-				reset-names = "mcm";
+-
+-				ports {
+-					#address-cells = <1>;
+-					#size-cells = <0>;
+-					reg = <0>;
+-
+-					port@0 {
+-						status = "disabled";
+-						reg = <0>;
+-						label = "lan0";
+-					};
+-
+-					port@1 {
+-						status = "disabled";
+-						reg = <1>;
+-						label = "lan1";
+-					};
+-
+-					port@2 {
+-						status = "disabled";
+-						reg = <2>;
+-						label = "lan2";
+-					};
+-
+-					port@3 {
+-						status = "disabled";
+-						reg = <3>;
+-						label = "lan3";
+-					};
+-
+-					port@6 {
+-						reg = <6>;
+-						label = "cpu";
+-						ethernet = <&gmac0>;
+-						phy-mode = "trgmii";
+-
+-						fixed-link {
+-							speed = <1000>;
+-							full-duplex;
+-						};
+-					};
++			fsw_port0: port@0 {
++				reg = <0>;
++				phy-mode = "internal";
++				phy-handle = <&fsw_phy0>;
++				status = "disabled";
++			};
++
++			fsw_port1: port@1 {
++				reg = <1>;
++				phy-mode = "internal";
++				phy-handle = <&fsw_phy1>;
++				status = "disabled";
++			};
++
++			fsw_port2: port@2 {
++				reg = <2>;
++				phy-mode = "internal";
++				phy-handle = <&fsw_phy2>;
++				status = "disabled";
++			};
++
++			fsw_port3: port@3 {
++				reg = <3>;
++				phy-mode = "internal";
++				phy-handle = <&fsw_phy3>;
++				status = "disabled";
++			};
++
++			fsw_port4: port@4 {
++				reg = <4>;
++				phy-mode = "internal";
++				phy-handle = <&fsw_phy4>;
++				status = "disabled";
++			};
++
++			gport5: port@5 {
++				reg = <5>;
++				phy-mode = "trgmii";
++				status = "disabled";
++
++				fixed-link {
++					speed = <1000>;
++					full-duplex;
++				};
++			};
++
++			port@6 {
++				reg = <6>;
++				label = "cpu";
++				ethernet = <&gmac0>;
++				phy-mode = "internal";
++
++				fixed-link {
++					speed = <1000>;
++					full-duplex;
+ 				};
+ 			};
+ 		};
++
++		mdio: mdio {
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			fsw_phy0: ethernet-phy@8 {
++				/* 10/100 */
++				compatible = "ethernet-phy-ieee802.3-c22";
++				reg = <8>;
++				status = "disabled";
++			};
++
++			fsw_phy1: ethernet-phy@9 {
++				/* 10/100 */
++				compatible = "ethernet-phy-ieee802.3-c22";
++				reg = <9>;
++				status = "disabled";
++			};
++
++			fsw_phy2: ethernet-phy@10 {
++				/* 10/100 */
++				compatible = "ethernet-phy-ieee802.3-c22";
++				reg = <10>;
++				status = "disabled";
++			};
++
++			fsw_phy3: ethernet-phy@11 {
++				/* 10/100 */
++				compatible = "ethernet-phy-ieee802.3-c22";
++				reg = <11>;
++				status = "disabled";
++			};
++
++			fsw_phy4: ethernet-phy@12 {
++				/* Gigabit */
++				compatible = "ethernet-phy-ieee802.3-c22";
++				reg = <12>;
++				status = "disabled";
++			};
++		};
+ 	};
+ 
+ 	pciecfg: pciecfg@1fb80000 {
+diff --git a/target/linux/econet/dts/en751221_generic.dts b/target/linux/econet/dts/en751221_generic.dts
+index 026f3e37391a28..47d0d300c10405 100644
+--- a/target/linux/econet/dts/en751221_generic.dts
++++ b/target/linux/econet/dts/en751221_generic.dts
+@@ -1,7 +1,7 @@
+ // SPDX-License-Identifier: GPL-2.0
+ /dts-v1/;
+ 
+-#include "en751221.dtsi"
++#include "en751221g.dtsi"
+ 
+ / {
+ 	model = "Generic EN751221";
+@@ -54,3 +54,24 @@
+ &gmac0 {
+ 	status = "okay";
+ };
++
++&gsw_port0 {
++	status = "okay";
++	label = "lan0";
++};
++&gsw_port1 {
++	status = "okay";
++	label = "lan1";
++};
++&gsw_port2 {
++	status = "okay";
++	label = "lan2";
++};
++&gsw_port3 {
++	status = "okay";
++	label = "lan3";
++};
++&gsw_port4 {
++	status = "okay";
++	label = "lan4";
++};
+diff --git a/target/linux/econet/dts/en751221_huawei_hg2821t-u.dts b/target/linux/econet/dts/en751221_huawei_hg2821t-u.dts
+index b60a27218cdcce..384223035e46ea 100644
+--- a/target/linux/econet/dts/en751221_huawei_hg2821t-u.dts
++++ b/target/linux/econet/dts/en751221_huawei_hg2821t-u.dts
+@@ -1,7 +1,7 @@
+ // SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+ /dts-v1/;
+ 
+-#include "en751221.dtsi"
++#include "en751221g.dtsi"
+ 
+ / {
+ 	model = "Huawei HG2821T-U";
+@@ -116,3 +116,19 @@
+ &gmac0 {
+ 	status = "okay";
+ };
++&gsw_port1 {
++	status = "okay";
++	label = "lan1";
++};
++&gsw_port2 {
++	status = "okay";
++	label = "lan2";
++};
++&gsw_port3 {
++	status = "okay";
++	label = "lan3";
++};
++&gsw_port4 {
++	status = "okay";
++	label = "lan4";
++};
+diff --git a/target/linux/econet/dts/en751221_nokia_g240g-e.dts b/target/linux/econet/dts/en751221_nokia_g240g-e.dts
+index 68c314dbd9a273..6c5113cff19ff1 100644
+--- a/target/linux/econet/dts/en751221_nokia_g240g-e.dts
++++ b/target/linux/econet/dts/en751221_nokia_g240g-e.dts
+@@ -1,7 +1,7 @@
+ // SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+ /dts-v1/;
+ 
+-#include "en751221.dtsi"
++#include "en751221g.dtsi"
+ 
+ / {
+ 	model = "Nokia G-240G-E";
+@@ -129,3 +129,20 @@
+ 	nvmem-cells = <&macaddr_ri_3e 0>;
+ 	nvmem-cell-names = "mac-address";
+ };
++
++&gsw_port1 {
++	status = "okay";
++	label = "lan1";
++};
++&gsw_port2 {
++	status = "okay";
++	label = "lan2";
++};
++&gsw_port3 {
++	status = "okay";
++	label = "lan3";
++};
++&gsw_port4 {
++	status = "okay";
++	label = "lan4";
++};
+diff --git a/target/linux/econet/dts/en751221_smartfiber_xp8421-b.dts b/target/linux/econet/dts/en751221_smartfiber_xp8421-b.dts
+index 5f35f2189f34d7..e93cf7171ded0f 100644
+--- a/target/linux/econet/dts/en751221_smartfiber_xp8421-b.dts
++++ b/target/linux/econet/dts/en751221_smartfiber_xp8421-b.dts
+@@ -1,7 +1,7 @@
+ // SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+ /dts-v1/;
+ 
+-#include "en751221.dtsi"
++#include "en751221g.dtsi"
+ 
+ / {
+ 	model = "SmartFiber XP8421-B";
+@@ -111,6 +111,23 @@
+ 	nvmem-cell-names = "mac-address";
+ };
+ 
++&gsw_port1 {
++	status = "okay";
++	label = "lan1";
++};
++&gsw_port2 {
++	status = "okay";
++	label = "lan2";
++};
++&gsw_port3 {
++	status = "okay";
++	label = "lan3";
++};
++&gsw_port4 {
++	status = "okay";
++	label = "lan4";
++};
++
+ &pcie0 {
+ 	status = "okay";
+ };
+diff --git a/target/linux/econet/dts/en751221_tplink_archer-vr1200v-v2.dts b/target/linux/econet/dts/en751221_tplink_archer-vr1200v-v2.dts
+index 6aa6aa115c10a5..028fe5c6383f74 100644
+--- a/target/linux/econet/dts/en751221_tplink_archer-vr1200v-v2.dts
++++ b/target/linux/econet/dts/en751221_tplink_archer-vr1200v-v2.dts
+@@ -1,7 +1,7 @@
+ // SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+ /dts-v1/;
+ 
+-#include "en751221.dtsi"
++#include "en751221g.dtsi"
+ 
+ / {
+ 	model = "TP-Link Archer VR1200v (v2)";
+@@ -103,6 +103,27 @@
+ 	nvmem-cell-names = "mac-address";
+ };
+ 
++&gsw_port0 {
++	status = "okay";
++	label = "lan1";
++};
++&gsw_port1 {
++	status = "okay";
++	label = "lan2";
++};
++&gsw_port2 {
++	status = "okay";
++	label = "lan3";
++};
++&gsw_port3 {
++	status = "okay";
++	label = "lan4";
++};
++&gsw_port4 {
++	status = "okay";
++	label = "wan";
++};
++
+ &pcie0 {
+ 	status = "okay";
+ };
+diff --git a/target/linux/econet/dts/en751221_zyxel_pmg5617ga.dts b/target/linux/econet/dts/en751221_zyxel_pmg5617ga.dts
+index 73f9af674e8a5c..26624e7e6b7826 100644
+--- a/target/linux/econet/dts/en751221_zyxel_pmg5617ga.dts
++++ b/target/linux/econet/dts/en751221_zyxel_pmg5617ga.dts
+@@ -1,7 +1,7 @@
+ // SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+ /dts-v1/;
+ 
+-#include "en751221.dtsi"
++#include "en751221g.dtsi"
+ 
+ / {
+ 	model = "Zyxel PMG5617GA";
+@@ -123,3 +123,24 @@
+ 		nvmem-cell-names = "eeprom";
+ 	};
+ };
++
++&gmac0 {
++	status = "okay";
++};
++
++&gsw_port1 {
++	status = "okay";
++	label = "lan1";
++};
++&gsw_port2 {
++	status = "okay";
++	label = "lan2";
++};
++&gsw_port3 {
++	status = "okay";
++	label = "lan3";
++};
++&gsw_port4 {
++	status = "okay";
++	label = "lan4";
++};
+diff --git a/target/linux/econet/dts/en751221g.dtsi b/target/linux/econet/dts/en751221g.dtsi
+new file mode 100644
+index 00000000000000..9875c5a1449be5
+--- /dev/null
++++ b/target/linux/econet/dts/en751221g.dtsi
+@@ -0,0 +1,133 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
++/dts-v1/;
++
++#include "en751221.dtsi"
++
++/ {
++	compatible = "econet,en751221g", "econet,en751221";
++};
++
++/* MCM switch is present */
++&gport5 {
++	status = "okay";
++	link = <&mcm_port6>;
++};
++&switch0 {
++	/* Switch 1 is never matched by dsa_mtk  */
++	dsa,member = <0 1>;
++
++	mdio {
++		switch1: switch@1f {
++			compatible = "econet,en751221-gswitch";
++			reg = <0x1f>;
++			// mediatek,mcm; // TODO add MCM reset to en7523-clk
++			dsa,member = <0 0>;
++
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			ports {
++				#address-cells = <1>;
++				#size-cells = <0>;
++
++				gsw_port0: port@0 {
++					reg = <0>;
++					phy-mode = "gmii";
++					phy-handle = <&gsw_phy0>;
++					status = "disabled";
++				};
++
++				gsw_port1: port@1 {
++					reg = <1>;
++					phy-mode = "gmii";
++					phy-handle = <&gsw_phy1>;
++					status = "disabled";
++				};
++
++				gsw_port2: port@2 {
++					reg = <2>;
++					phy-mode = "gmii";
++					phy-handle = <&gsw_phy2>;
++					status = "disabled";
++				};
++
++				gsw_port3: port@3 {
++					reg = <3>;
++					phy-mode = "gmii";
++					phy-handle = <&gsw_phy3>;
++					status = "disabled";
++				};
++
++				gsw_port4: port@4 {
++					reg = <4>;
++					phy-mode = "gmii";
++					phy-handle = <&gsw_phy4>;
++					status = "disabled";
++				};
++
++				mcm_port6: port@6 {
++					reg = <6>;
++					phy-mode = "trgmii";
++					link = <&gport5>;
++
++					fixed-link {
++						speed = <1000>;
++						full-duplex;
++					};
++				};
++			};
++
++			mdio {
++				#address-cells = <1>;
++				#size-cells = <0>;
++
++				gsw_phy0: ethernet-phy@0 {
++					compatible = "ethernet-phy-ieee802.3-c22";
++					reg = <0>;
++					status = "disabled";
++				};
++
++				gsw_phy1: ethernet-phy@1 {
++					compatible = "ethernet-phy-ieee802.3-c22";
++					reg = <1>;
++					status = "disabled";
++				};
++
++				gsw_phy2: ethernet-phy@2 {
++					compatible = "ethernet-phy-ieee802.3-c22";
++					reg = <2>;
++					status = "disabled";
++				};
++
++				gsw_phy3: ethernet-phy@3 {
++					compatible = "ethernet-phy-ieee802.3-c22";
++					reg = <3>;
++					status = "disabled";
++				};
++
++				gsw_phy4: ethernet-phy@4 {
++					compatible = "ethernet-phy-ieee802.3-c22";
++					reg = <4>;
++					status = "disabled";
++				};
++			};
++		};
++	};
++};
++
++/* MCM switch PHYs are present */
++&gsw_phy0 {
++	status = "okay";
++};
++&gsw_phy1 {
++	status = "okay";
++};
++&gsw_phy2 {
++	status = "okay";
++};
++&gsw_phy3 {
++	status = "okay";
++};
++&gsw_phy4 {
++	status = "okay";
++};
+diff --git a/target/linux/econet/dts/en7526f.dtsi b/target/linux/econet/dts/en7526f.dtsi
+index cc767d472aee08..25033b523da521 100644
+--- a/target/linux/econet/dts/en7526f.dtsi
++++ b/target/linux/econet/dts/en7526f.dtsi
+@@ -27,3 +27,21 @@
+ &pcie1 {
+ 	status = "disabled";
+ };
++
++&switch0 {
++	dsa,member = <0 0>;
++};
++
++/* 3 FE PHYS and one Gigabit PHY */
++&fsw_phy1 {
++	status = "okay";
++};
++&fsw_phy2 {
++	status = "okay";
++};
++&fsw_phy3 {
++	status = "okay";
++};
++&fsw_phy4 {
++	status = "okay";
++};
+diff --git a/target/linux/econet/dts/en7526f_chinamobile_gs3101.dts b/target/linux/econet/dts/en7526f_chinamobile_gs3101.dts
+index 29cf07b45b108b..a1cbe8d0bda290 100644
+--- a/target/linux/econet/dts/en7526f_chinamobile_gs3101.dts
++++ b/target/linux/econet/dts/en7526f_chinamobile_gs3101.dts
+@@ -168,6 +168,23 @@
+ 	 */
+ };
+ 
++&fsw_port1 {
++	status = "okay";
++	label = "lan1";
++};
++&fsw_port2 {
++	status = "okay";
++	label = "lan2";
++};
++&fsw_port3 {
++	status = "okay";
++	label = "lan3";
++};
++&fsw_port4 {
++	status = "okay";
++	label = "lan4";
++};
++
+ /*
+  * There is an MT7592 (MT7603 compatible) chip on this board, but on a large
+  * fraction of devices it is apparently defective and attempting to start it
+diff --git a/target/linux/econet/en751221/config-6.18 b/target/linux/econet/en751221/config-6.18
+index 3954a2a3943c45..f0e416a75aa72e 100644
+--- a/target/linux/econet/en751221/config-6.18
++++ b/target/linux/econet/en751221/config-6.18
+@@ -1,3 +1,4 @@
++CONFIG_AIROHA_GE_SOC_PHY=y
+ CONFIG_ARCH_32BIT_OFF_T=y
+ CONFIG_ARCH_FORCE_MAX_ORDER=10
+ CONFIG_ARCH_KEEP_MEMBLOCK=y
+@@ -39,6 +40,7 @@ CONFIG_CRYPTO_LZO=y
+ CONFIG_CRYPTO_ZSTD=y
+ CONFIG_DEBUG_INFO=y
+ CONFIG_DEBUG_ZBOOT=y
++CONFIG_DEVMEM=y
+ CONFIG_DMA_NEED_SYNC=y
+ CONFIG_DMA_NONCOHERENT=y
+ CONFIG_DTB_ECONET_NONE=y
+@@ -49,9 +51,11 @@ CONFIG_EARLY_PRINTK_8250=y
+ CONFIG_ECONET=y
+ CONFIG_ECONET_EN751221_INTC=y
+ CONFIG_ECONET_EN751221_TIMER=y
+-CONFIG_EXCLUSIVE_SYSTEM_RAM=y
++CONFIG_ECONET_FE_SOC_PHY=y
++CONFIG_FIXED_PHY=y
+ CONFIG_FS_IOMAP=y
+ CONFIG_FUNCTION_ALIGNMENT=0
++CONFIG_FWNODE_MDIO=y
+ CONFIG_FW_LOADER_PAGED_BUF=y
+ CONFIG_FW_LOADER_SYSFS=y
+ CONFIG_GENERIC_ATOMIC64=y
+@@ -78,6 +82,7 @@ CONFIG_GPIOLIB_IRQCHIP=y
+ CONFIG_GPIO_CDEV=y
+ CONFIG_GPIO_EN7523=y
+ CONFIG_GPIO_GENERIC=y
++CONFIG_GRO_CELLS=y
+ CONFIG_HARDWARE_WATCHPOINTS=y
+ CONFIG_HAS_DMA=y
+ CONFIG_HAS_IOMEM=y
+@@ -97,6 +102,9 @@ CONFIG_LIBFDT=y
+ CONFIG_LOCK_DEBUGGING_SUPPORT=y
+ CONFIG_LZO_COMPRESS=y
+ CONFIG_LZO_DECOMPRESS=y
++CONFIG_MDIO_BUS=y
++CONFIG_MEDIATEK_GE_PHY=y
++CONFIG_MEDIATEK_GE_SOC_PHY=y
+ CONFIG_MFD_SYSCON=y
+ CONFIG_MIGRATION=y
+ CONFIG_MIPS=y
+@@ -120,11 +128,17 @@ CONFIG_MTD_UBI_BEB_LIMIT=13
+ CONFIG_MTD_UBI_BLOCK=y
+ CONFIG_MTD_UBI_WL_THRESHOLD=4096
+ CONFIG_MTD_VIRT_CONCAT=y
++CONFIG_MTK_NET_PHYLIB=y
+ CONFIG_NEED_DMA_MAP_STATE=y
+ CONFIG_NEED_SRCU_NMI_SAFE=y
++CONFIG_NET_DEVLINK=y
++CONFIG_NET_DSA=y
++CONFIG_NET_DSA_MT7530_EXT=y
++CONFIG_NET_DSA_TAG_MTK=y
+ CONFIG_NET_EGRESS=y
+ CONFIG_NET_FLOW_LIMIT=y
+ CONFIG_NET_INGRESS=y
++CONFIG_NET_SELFTESTS=y
+ CONFIG_NET_XGRESS=y
+ CONFIG_NR_CPUS=2
+ CONFIG_NVMEM=y
+@@ -137,6 +151,7 @@ CONFIG_OF_FLATTREE=y
+ CONFIG_OF_GPIO=y
+ CONFIG_OF_IRQ=y
+ CONFIG_OF_KOBJ=y
++CONFIG_OF_MDIO=y
+ CONFIG_PAGE_BLOCK_MAX_ORDER=10
+ CONFIG_PAGE_POOL=y
+ CONFIG_PAGE_SIZE_LESS_THAN_256KB=y
+@@ -151,10 +166,16 @@ CONFIG_PCI_DOMAINS_GENERIC=y
+ CONFIG_PCI_DRIVERS_GENERIC=y
+ CONFIG_PCI_MSI=y
+ CONFIG_PCI_MSI_ARCH_FALLBACKS=y
++CONFIG_PCS_MTK_LYNXI=y
+ CONFIG_PERF_USE_VMALLOC=y
+ CONFIG_PGTABLE_LEVELS=2
++CONFIG_PHYLIB=y
++CONFIG_PHYLIB_LEDS=y
++CONFIG_PHYLINK=y
++CONFIG_PHY_COMMON_PROPS=y
+ CONFIG_PHY_ECONET_PCIE=y
+ # CONFIG_PHY_EN7528_USB is not set
++CONFIG_PHY_PACKAGE=y
+ CONFIG_PTP_1588_CLOCK_OPTIONAL=y
+ CONFIG_QUEUED_RWLOCKS=y
+ CONFIG_QUEUED_SPINLOCKS=y
+@@ -162,6 +183,7 @@ CONFIG_RANDSTRUCT_NONE=y
+ CONFIG_RAS=y
+ CONFIG_RATIONAL=y
+ CONFIG_REGMAP=y
++CONFIG_REGMAP_IRQ=y
+ CONFIG_REGMAP_MMIO=y
+ CONFIG_RESET_CONTROLLER=y
+ CONFIG_RFS_ACCEL=y
+@@ -179,6 +201,7 @@ CONFIG_SPI_AIROHA_EN7523=y
+ # CONFIG_SPI_AIROHA_SNFI is not set
+ CONFIG_SPI_MASTER=y
+ CONFIG_SPI_MEM=y
++CONFIG_SWPHY=y
+ CONFIG_SYSCTL_EXCEPTION_TRACE=y
+ CONFIG_SYS_HAS_CPU_MIPS32_R1=y
+ CONFIG_SYS_HAS_CPU_MIPS32_R2=y
+diff --git a/target/linux/econet/en751221/target.mk b/target/linux/econet/en751221/target.mk
+index 823ffde7cf956a..4585ab5a987d84 100644
+--- a/target/linux/econet/en751221/target.mk
++++ b/target/linux/econet/en751221/target.mk
+@@ -3,6 +3,8 @@ BOARDNAME:=en751221
+ CPU_TYPE:=24kc
+ KERNELNAME:=vmlinuz.bin
+ 
++DEFAULT_PACKAGES += kmod-econet-eth-mt7530
++
+ define Target/Description
+ 	Build firmware images for EcoNet EN751221 family SoC, including
+ 	EN7512, EN7513, EN7521, EN7526 and EN7586.
+diff --git a/target/linux/econet/en751627/config-6.18 b/target/linux/econet/en751627/config-6.18
+index dfcea774a7218e..a639cf84df56d9 100644
+--- a/target/linux/econet/en751627/config-6.18
++++ b/target/linux/econet/en751627/config-6.18
+@@ -1,3 +1,4 @@
++# CONFIG_AIROHA_GE_SOC_PHY is not set
+ CONFIG_ARCH_32BIT_OFF_T=y
+ CONFIG_ARCH_FORCE_MAX_ORDER=10
+ CONFIG_ARCH_HIBERNATION_POSSIBLE=y
+@@ -52,9 +53,12 @@ CONFIG_EARLY_PRINTK=y
+ CONFIG_EARLY_PRINTK_8250=y
+ CONFIG_ECONET=y
+ CONFIG_ECONET_EN751221_TIMER=y
++# CONFIG_ECONET_FE_SOC_PHY is not set
+ CONFIG_EXCLUSIVE_SYSTEM_RAM=y
++CONFIG_FIXED_PHY=y
+ CONFIG_FS_IOMAP=y
+ CONFIG_FUNCTION_ALIGNMENT=0
++CONFIG_FWNODE_MDIO=y
+ CONFIG_FW_LOADER_PAGED_BUF=y
+ CONFIG_FW_LOADER_SYSFS=y
+ CONFIG_GENERIC_ALLOCATOR=y
+@@ -102,6 +106,8 @@ CONFIG_LIBFDT=y
+ CONFIG_LOCK_DEBUGGING_SUPPORT=y
+ CONFIG_LZO_COMPRESS=y
+ CONFIG_LZO_DECOMPRESS=y
++CONFIG_MDIO_BUS=y
++CONFIG_MEDIATEK_GE_SOC_PHY=y
+ CONFIG_MFD_SYSCON=y
+ CONFIG_MIGRATION=y
+ CONFIG_MIPS=y
+@@ -134,11 +140,13 @@ CONFIG_MTD_UBI=y
+ CONFIG_MTD_UBI_BEB_LIMIT=13
+ CONFIG_MTD_UBI_BLOCK=y
+ CONFIG_MTD_UBI_WL_THRESHOLD=4096
++CONFIG_MTK_NET_PHYLIB=y
+ CONFIG_NEED_DMA_MAP_STATE=y
+ CONFIG_NEED_SRCU_NMI_SAFE=y
+ CONFIG_NET_EGRESS=y
+ CONFIG_NET_FLOW_LIMIT=y
+ CONFIG_NET_INGRESS=y
++CONFIG_NET_SELFTESTS=y
+ CONFIG_NET_XGRESS=y
+ CONFIG_NLS=y
+ CONFIG_NR_CPUS=4
+@@ -152,6 +160,7 @@ CONFIG_OF_FLATTREE=y
+ CONFIG_OF_GPIO=y
+ CONFIG_OF_IRQ=y
+ CONFIG_OF_KOBJ=y
++CONFIG_OF_MDIO=y
+ CONFIG_PAGE_BLOCK_MAX_ORDER=10
+ CONFIG_PAGE_POOL=y
+ CONFIG_PAGE_SIZE_LESS_THAN_256KB=y
+@@ -165,8 +174,11 @@ CONFIG_PCI_MSI=y
+ CONFIG_PCI_MSI_ARCH_FALLBACKS=y
+ CONFIG_PERF_USE_VMALLOC=y
+ CONFIG_PGTABLE_LEVELS=2
++CONFIG_PHYLIB=y
++CONFIG_PHYLIB_LEDS=y
+ CONFIG_PHY_ECONET_PCIE=y
+ # CONFIG_PHY_EN7528_USB is not set
++CONFIG_PHY_PACKAGE=y
+ CONFIG_PTP_1588_CLOCK_OPTIONAL=y
+ CONFIG_QUEUED_RWLOCKS=y
+ CONFIG_QUEUED_SPINLOCKS=y
+@@ -193,6 +205,7 @@ CONFIG_SPI_AIROHA_SNFI=y
+ CONFIG_SPI_MASTER=y
+ CONFIG_SPI_MEM=y
+ CONFIG_SPLIT_PTE_PTLOCKS=y
++CONFIG_SWPHY=y
+ CONFIG_SYNC_R4K=y
+ CONFIG_SYSCTL_EXCEPTION_TRACE=y
+ CONFIG_SYS_HAS_CPU_MIPS32_R1=y
+diff --git a/target/linux/econet/en7528/config-6.18 b/target/linux/econet/en7528/config-6.18
+index 8d5219ccc1d8aa..04241dd839ea67 100644
+--- a/target/linux/econet/en7528/config-6.18
++++ b/target/linux/econet/en7528/config-6.18
+@@ -1,3 +1,4 @@
++CONFIG_AIROHA_GE_SOC_PHY=y
+ CONFIG_ARCH_32BIT_OFF_T=y
+ CONFIG_ARCH_FORCE_MAX_ORDER=10
+ CONFIG_ARCH_HIBERNATION_POSSIBLE=y
+@@ -52,6 +53,7 @@ CONFIG_EARLY_PRINTK=y
+ CONFIG_EARLY_PRINTK_8250=y
+ CONFIG_ECONET=y
+ CONFIG_ECONET_EN751221_TIMER=y
++# CONFIG_ECONET_FE_SOC_PHY is not set
+ CONFIG_EXCLUSIVE_SYSTEM_RAM=y
+ CONFIG_FIXED_PHY=y
+ CONFIG_FS_IOMAP=y
+@@ -148,6 +150,7 @@ CONFIG_NEED_SRCU_NMI_SAFE=y
+ CONFIG_NET_DEVLINK=y
+ CONFIG_NET_DSA=y
+ CONFIG_NET_DSA_MT7530=y
++# CONFIG_NET_DSA_MT7530_EXT is not set
+ # CONFIG_NET_DSA_MT7530_MDIO is not set
+ CONFIG_NET_DSA_MT7530_MMIO=y
+ CONFIG_NET_DSA_TAG_MTK=y
+@@ -169,7 +172,6 @@ CONFIG_OF_GPIO=y
+ CONFIG_OF_IRQ=y
+ CONFIG_OF_KOBJ=y
+ CONFIG_OF_MDIO=y
+-CONFIG_PADATA=y
+ CONFIG_PAGE_BLOCK_MAX_ORDER=10
+ CONFIG_PAGE_POOL=y
+ CONFIG_PAGE_SIZE_LESS_THAN_256KB=y
+diff --git a/target/linux/econet/patches-6.18/916-net-dsa-add-regmap-irq-dependency.patch b/target/linux/econet/patches-6.18/916-net-dsa-add-regmap-irq-dependency.patch
+new file mode 100644
+index 00000000000000..d112185674a1d2
+--- /dev/null
++++ b/target/linux/econet/patches-6.18/916-net-dsa-add-regmap-irq-dependency.patch
+@@ -0,0 +1,14 @@
++--- a/drivers/net/dsa/Kconfig
+++++ b/drivers/net/dsa/Kconfig
++@@ -28,6 +28,11 @@ source "drivers/net/dsa/hirschmann/Kconf
++ 
++ source "drivers/net/dsa/lantiq/Kconfig"
++ 
+++config NET_DSA_MT7530_EXT
+++	tristate "Dependencies for MT7530 out-of-tree module"
+++	select REGMAP_IRQ
+++	select PCS_MTK_LYNXI
+++
++ config NET_DSA_MT7530
++ 	tristate "MediaTek MT7530 and MT7531 Ethernet switch support"
++ 	select NET_DSA_TAG_MTK

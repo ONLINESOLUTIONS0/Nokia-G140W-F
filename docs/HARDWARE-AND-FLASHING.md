@@ -1,64 +1,50 @@
 # Nokia G-140W-F Hardware Notes & Safe Setup Guide
 
-## 1. Critical Warning: G-140W-F vs G-2425G-A
+## 1. Live Hardware Verification (`HW: 3FE47779ABAA`, `SW: 3FE47150DGAB52`)
 
-| Feature | Nokia G-2425G-A (`Nokia-OpenWrt`) | Nokia G-140W-F (`Nokia-G140W-F`) |
-|---|---|---|
-| SoC | EcoNet `EN7528` (MIPS 1004Kc) | EcoNet `EN751221` / `EN7526G` (MIPS 34Kc/24Kc) |
-| CPU Architecture | **`mipsel`** (Little-Endian) | **`mips`** (Big-Endian) |
-| TRX Header / Endian | `0x118` header, LE | Standard `tclinux-trx` (`TRX_ENDIAN := be`) |
-| Bootloader Helpers | `g2425g-bootflag` (`mipsel` ELF) | Must NOT use `mipsel` binaries; use `en75_chboot` (`mips`) / serial |
-| GPON / FXS in OpenWrt | Vendor/out-of-tree modules in Nokia-OpenWrt | **NOT supported in upstream OpenWrt `econet/en751221` yet** |
+Live inspection on a physical Airtel Nokia G-140W-F unit confirmed the exact hardware and bootloader architecture:
 
-**Never flash any `.bin`, `.trx`, or binary tool from `Nokia-OpenWrt` (`en7528`) onto a Nokia G-140W-F (`en751221`).**
+| Component | Live Verified Value |
+|---|---|
+| **SoC** | EcoNet `EN751221` / `EN7526G` (`MIPS 34Kc V5.8`, Big-Endian `mips`) |
+| **RAM** | `256 MiB` DDR3 (`MemTotal: 249572 kB`, DTS `0x00000000 0x10000000`) |
+| **Stock Build ID** | `ONT_TYPE=g140wc`, `SOFTWAREVERSION=DGA.B52p01` (`3FE47150DGAB52`) |
+| **Ethernet Switch** | On-die `MCM MT7530` (`en751221g.dtsi`, LAN1-LAN3 = LAN, LAN4 = WAN) |
+| **Wi-Fi Radios** | `MT7603E` (`0x14c3:0x7603`) + `MT7612E` (`0x14c3:0x7662`) |
+| **Wi-Fi Calibration** | `/configs/RT30xxEEPROM.bin` (`0x9275`, 512 B) & `/configs/bin_ac/RT30xxEEPROM.bin` (`0x6276`, 512 B) |
+| **Bootloader & TRX** | `HDR2` `"2RDH"`, `TRX_LOADADDR=0x80002000` (`free bootbase` jump), `58,471` B LZMA `bootram` (`0xe467`) |
+| **Dual-Boot `flag` (`mtd10`)** | 24-byte `tcboot` flag (`en75_chboot openwrt` / `en75_chboot factory`), Slot A = `linux`, Slot B = `image1` |
+| **GPON / FXS in OpenWrt** | **Not yet supported in upstream OpenWrt `econet/en751221`** |
 
----
-
-## 2. Verified Hardware Baseline (OpenWrt PR #24825)
-
-- **SoC**: EcoNet `EN751221` (`EN7526G`)
-- **RAM**: 256 MiB DDR3 (`0x00000000` - `0x10000000`, usable range `0x00020000` - `0x0ffe0000`)
-- **Flash**: 256 MiB SPI NAND (`Micron MT29F2G01` on reference unit; identical layout to `Nokia G-240G-E`)
-  - `bootloader`: `0x0000000` (`256 KiB`, read-only)
-  - `romfile`: `0x0040000` (`256 KiB`)
-  - `tclinux`: `0x0080000` (`34 MiB`)
-  - `rootfs`: `0x0480000` (`30 MiB`)
-  - `kernel_slave`: `0x2280000` (`3 MiB`) / `rootfs_slave`: `0x2580000` (`31 MiB`)
-  - `config`: `0x5380000` (`8 MiB`)
-  - `bosa`, `flag`, `flagback`, `ri` (`0x6e40000`, MAC base at offset `0x3e`), `riback`
-- **Wi-Fi**: `MT7603E` (2.4 GHz on `pcie0`) + `MT7662` (5 GHz on `pcie1`), calibrated from eFuse
-- **Ethernet**: 4x GbE RJ45 ports aggregated behind the on-die switch (`eth0` — no mainline DSA driver on `en751221` yet)
-- **USB**: 1x USB 3.0 (`kmod-usb3`)
-- **GPON & FXS**: Physically present on PCB, **no open-source OpenWrt driver in tree yet**
+> **WARNING:** Never flash `Nokia-OpenWrt` (`G-2425G-A`, `econet/en7528`, `mipsel` Little-Endian) images or tools onto G-140W-F.
 
 ---
 
-## 3. Pre-Flash Verification Checklist (Mandatory for Each Hardware Batch)
+## 2. Why `bootram` + `RT30xxEEPROM.bin` Preservation Is Mandatory
 
-Because telecom ISPs (Airtel, etc.) shipped multiple `G-140W-F` hardware revisions (some potentially sharing `G-140W-C` traits like `UBIFS` Wi-Fi EEPROM files or `bootram` inside `tclinux_kernel`), verify your physical unit **before** touching flash:
+Unlike stock G-240G-E (PR #24825), this G-140W-F hardware loads a second-stage **`bootram`** (`bldr>` prompt, `58,471` bytes) from the end of the active TRX slot, and stores Wi-Fi EEPROM calibration files inside the `config` UBIFS partition (`RT30xxEEPROM.bin` and `bin_ac/RT30xxEEPROM.bin`).
+Our `openwrt-patches/0001..0008` incorporate PR #26932 (`nokia.sh`, `platform.sh`, `en75_chboot`, `bootcount`, `en751221g.dtsi`) adapted to **`nokia,g140w-f` (`256 MiB` DDR3)** so `sysupgrade` automatically preserves `bootram`, creates the static `calibration` UBI volume, and resets `boot_fail_num` on every flash boot.
 
-1. Access stock shell via Telnet/SSH/config unlock OR connect **3.3V UART (`115200 8n1`)** to the internal serial header (`GND`, `TX`, `RX` — never connect `3.3V VCC`).
-2. Run our read-only probe script on the router:
+---
+
+## 3. Pre-Flash Verification & Backup
+
+If running on another batch of G-140W-F, capture and verify your unit first:
+1. Run `sh scripts/probe-stock-ont.sh --backup` (or use `Probe Box` in `ABSNet-Router-Installer.exe`).
+2. Confirm `/proc/mtd` matches `dts/en751221_nokia_g140w-f.dts` (`tclinux` at `0x80000`, `flag` at `0x6dc0000`, `ri` at `0x6e40000`).
+
+---
+
+## 4. Flashing Procedure (`initramfs` -> `sysupgrade`)
+
+1. Connect 3.3V UART (`115200 8n1` TX/RX/GND only) to interrupt `tcboot` (`bldr>`).
+2. Load `openwrt-econet-en751221-nokia_g140w-f-initramfs-vmlinuz.bin` into RAM at `0x80020000` (`xmdm 80020000 <hex_size>` or TFTP) and `jump 80020000`.
+3. From RAM-booted OpenWrt (`192.168.1.254`), upload `openwrt-econet-en751221-nokia_g140w-f-squashfs-sysupgrade.bin` to `/tmp` and run:
    ```sh
-   sh probe-stock-ont.sh --backup
+   sysupgrade -n /tmp/openwrt-econet-en751221-nokia_g140w-f-squashfs-sysupgrade.bin
    ```
-3. Confirm in `/tmp/g140wf-probe.txt`:
-   - `/proc/mtd` matches the offsets in [dts/en751221_nokia_g140w-f.dts](../dts/en751221_nokia_g140w-f.dts) (`tclinux` at `0x80000`, `flag` at `0x6dc0000`, `ri` at `0x6e40000`).
-   - PCIe devices show `14c3:7603` (MT7603) and `14c3:7662` (MT7662) / check if `RT30xxEEPROM.bin` exists in `config`.
-   - Save `/tmp/g140wf-backup/*` (`bootloader`, `romfile`, `bosa`, `flag`, `ri`, `config`) safely off the router!
-
----
-
-## 4. Safe RAM-Boot Testing (`initramfs` via UART + `tcboot` TFTP)
-
-1. Connect UART (`115200 8n1`) and interrupt `tcboot` during power-on.
-2. Start a TFTP server on your PC holding the compiled OpenWrt `initramfs` image using a filename **other than** `tcboot.bin` or `tclinux.bin`.
-3. Load and boot the `initramfs` image in **RAM only** (zero flash writes) to confirm Ethernet, Wi-Fi radios, USB, and memory size work cleanly on your exact unit before writing `tclinux.trx`.
-
----
-
-## 5. Production Note on GPON Fiber Lines
-
-Since upstream OpenWrt `econet/en751221` has **no open-source GPON optics/OMCI driver yet**:
-- **Use case A (OpenWrt AP / Ethernet Router)**: Keep ISP GPON OLT termination on a stock ONT in **Bridge Mode** (or external SFP ONT), and route PPPoE/DHCP Ethernet WAN + Dual-Band ABSNet Wi-Fi + SQM + VPN through G-140W-F.
-- **Use case B (Single-box FTTH ONT + Router)**: Keep stock Nokia firmware until an open-source `en751221` xPON/OMCI driver is integrated and verified.
+   `nokia.sh` copies `bootram` and `RT30xxEEPROM.bin` automatically and updates `flag` via `en75_chboot openwrt`, leaving stock intact in Slot B (`image1`).
+4. To revert back to stock firmware at any time from OpenWrt:
+   ```sh
+   en75_chboot factory && reboot
+   ```

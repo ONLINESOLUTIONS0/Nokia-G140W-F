@@ -1,0 +1,34 @@
+From aaaf32b6fafb8d982efe55a383a60480db7c8995 Mon Sep 17 00:00:00 2001
+From: Akshat Singh <automobilehacks@gmail.com>
+Date: Sun, 15 Nov 2026 08:21:02 +0000
+Subject: [PATCH] base-files: store the GRO setting as a boolean
+
+ucidef_set_network_device_gro stores its value as a JSON string, but
+netifd only accepts a boolean "gro" in board.json, so the setting was
+silently ignored. Store it with json_add_boolean.
+
+Checked on a Nokia G-140W-C: with the string, GRO stayed on; with the
+boolean, netifd turned it off.
+
+Signed-off-by: Akshat Singh <automobilehacks@gmail.com>
+---
+ package/base-files/files/lib/functions/uci-defaults.sh | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/package/base-files/files/lib/functions/uci-defaults.sh b/package/base-files/files/lib/functions/uci-defaults.sh
+index 34005fe0fa46e2..cbb4d332310e42 100644
+--- a/package/base-files/files/lib/functions/uci-defaults.sh
++++ b/package/base-files/files/lib/functions/uci-defaults.sh
+@@ -128,7 +128,11 @@ ucidef_set_network_device_path_port() {
+ }
+ 
+ ucidef_set_network_device_gro() {
+-	_ucidef_set_network_device_common $1 gro $2
++	json_select_object "network_device"
++	json_select_object "${1}"
++	json_add_boolean gro "${2}"
++	json_select ..
++	json_select ..
+ }
+ 
+ ucidef_set_network_device_conduit() {
