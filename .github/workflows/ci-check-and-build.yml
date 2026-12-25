@@ -82,7 +82,7 @@ jobs:
       - name: Run build-g140wf.sh
         env:
           OPENWRT_REF: ${{ inputs.openwrt_ref }}
-        run: ./scripts/build-g140wf.sh
+        run: bash scripts/build-g140wf.sh
 
       - name: Upload built images as Artifact
         uses: actions/upload-artifact@v4
