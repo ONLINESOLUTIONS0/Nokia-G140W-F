@@ -7,6 +7,8 @@
 
 set -u
 umask 022
+PATH="/sbin:/usr/sbin:/bin:/usr/bin:/userfs/bin:${PATH:-/bin:/usr/bin}"
+export PATH
 
 # ---- pinned during CI build/release --------------------------------------
 RELEASE='@RELEASE@'
@@ -172,6 +174,6 @@ say "Stock Slot A firmware was NOT touched; a power cycle falls back to stock if
 if ask "Reboot into OpenWrt initramfs (192.168.1.254) now?"; then
 	sync
 	say "Rebooting..."
-	reboot
+	(sleep 1; /sbin/reboot >/dev/null 2>&1 || reboot >/dev/null 2>&1; sleep 5; /sbin/reboot -f >/dev/null 2>&1 || reboot -f >/dev/null 2>&1) </dev/null >/dev/null 2>&1 &
 fi
 exit 0
