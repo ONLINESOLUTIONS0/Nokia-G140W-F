@@ -31,7 +31,7 @@ die() {
 	if [ "$WROTE" = 0 ]; then
 		printf 'Nothing was written to flash. Stock firmware in Slot A is untouched.\n' >&2
 	else
-		printf 'Slot B was updated, but boot flags were not switched — stock Slot A stays active.\n' >&2
+		printf 'Slot B write did not complete; boot flags were not switched — stock Slot A stays active.\n' >&2
 	fi
 	exit 1
 }

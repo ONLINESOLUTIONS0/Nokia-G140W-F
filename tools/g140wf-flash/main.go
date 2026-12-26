@@ -34,8 +34,12 @@ const (
 	mtdMemErase       uintptr = 0x80084d02
 	mtdMemUnlock      uintptr = 0x80084d06
 	mtdMemGetBadBlock uintptr = 0x80084d0b
+	// Nokia/EcoNet stock kernel mtdchar flash-protection ioctls (from stock libupgradeimpl.so)
+	mtdAluUnlock      uintptr = 0x80084d7e
+	mtdAluRelock      uintptr = 0x80084d7d
 	mtdTypeNand               = 4
 	mtdWriteableFlag          = 0x400
+	writeChunkBytes           = 16384 // match stock libupgradeimpl.so 16 KiB write buffer
 )
 
 type mtdInfoUser struct {
@@ -272,6 +276,15 @@ func eraseAndWriteMtd(f *os.File, info mtdInfoUser, payload []byte, label string
 		return err
 	}
 
+	var aluUnlockBuf [32]byte // zeroed buffer as passed by stock libupgradeimpl.so mtd_write
+	_, _, aluUnlockErr := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), mtdAluUnlock, uintptr(unsafe.Pointer(&aluUnlockBuf[0])))
+	if aluUnlockErr == 0 {
+		defer func() {
+			relockBuf := info
+			_, _, _ = syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), mtdAluRelock, uintptr(unsafe.Pointer(&relockBuf)))
+		}()
+	}
+
 	blocks := len(padded) / int(info.Erasesize)
 	for b := 0; b < blocks; b++ {
 		off := uint32(b) * info.Erasesize
@@ -280,14 +293,24 @@ func eraseAndWriteMtd(f *os.File, info mtdInfoUser, payload []byte, label string
 		_, _, _ = syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), mtdMemUnlock, uintptr(unsafe.Pointer(&ei)))
 		_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), mtdMemErase, uintptr(unsafe.Pointer(&ei)))
 		if errno != 0 {
-			return fmt.Errorf("%s MEMERASE at 0x%x: %v", label, off, errno)
+			return fmt.Errorf("%s MEMERASE at 0x%x: %v (aluUnlock=%v)", label, off, errno, aluUnlockErr)
 		}
 		if _, err := f.Seek(int64(off), io.SeekStart); err != nil {
 			return err
 		}
 		chunk := padded[off : off+info.Erasesize]
-		if _, err := f.Write(chunk); err != nil {
-			return fmt.Errorf("%s write at 0x%x: %w", label, off, err)
+		for cw := 0; cw < len(chunk); cw += writeChunkBytes {
+			end := cw + writeChunkBytes
+			if end > len(chunk) {
+				end = len(chunk)
+			}
+			n, err := f.Write(chunk[cw:end])
+			if err != nil {
+				return fmt.Errorf("%s write at 0x%x: %w", label, off+uint32(cw), err)
+			}
+			if n != end-cw {
+				return fmt.Errorf("%s short write at 0x%x: %d != %d", label, off+uint32(cw), n, end-cw)
+			}
 		}
 		if b%8 == 0 || b == blocks-1 {
 			fmt.Printf("  %s: %d/%d blocks written\n", label, b+1, blocks)
