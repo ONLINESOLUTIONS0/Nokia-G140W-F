@@ -1,0 +1,67 @@
+#!/bin/sh
+# Brand hostname, OS release metadata, landing redirect page, and updater repo as ABSNet OS.
+board=$(cat /tmp/sysinfo/board_name 2>/dev/null || true)
+case "$board" in
+	*g-140w-f*|*g140w-f*)
+		def_host="ABSNet-G140W-F"
+		def_repo="ONLINESOLUTIONS0/Nokia-G140W-F"
+		;;
+	nokia,g-2425g*)
+		def_host="ABSNet-G2425G"
+		def_repo="ONLINESOLUTIONS0/Nokia-OpenWrt"
+		;;
+	*aap-321nk*|*aap321nk*)
+		def_host="ABSNet-AAP-321NK"
+		def_repo="ONLINESOLUTIONS0/AAP-321NK"
+		;;
+	*)
+		def_host="ABSNet-Router"
+		def_repo=""
+		;;
+esac
+
+cur_host=$(uci -q get system.@system[0].hostname || true)
+case "$cur_host" in
+	''|OpenWrt|openwrt|absnet|ABSNet-Router)
+		uci -q set system.@system[0].hostname="$def_host"
+		uci -q commit system
+		echo "$def_host" > /proc/sys/kernel/hostname 2>/dev/null || true
+		;;
+esac
+
+cur_desc=$(uci -q get system.@system[0].description || true)
+if [ -z "$cur_desc" ] || [ "$cur_desc" = "OpenWrt" ]; then
+	uci -q set system.@system[0].description="ABSNet OS"
+	uci -q commit system
+fi
+
+if [ -f /etc/openwrt_release ]; then
+	rev=$(sed -n "s/^DISTRIB_REVISION='\\([^']*\\)'/\\1/p" /etc/openwrt_release | head -n1)
+	sed -i "s/^DISTRIB_ID='OpenWrt'/DISTRIB_ID='ABSNet OS'/" /etc/openwrt_release
+	sed -i "s|^DISTRIB_DESCRIPTION='OpenWrt.*'|DISTRIB_DESCRIPTION='ABSNet OS ${rev:-SNAPSHOT}'|" /etc/openwrt_release
+fi
+
+for rel in /usr/lib/os-release /etc/os-release; do
+	if [ -f "$rel" ] && [ ! -L "$rel" ]; then
+		rev=$(sed -n 's/^BUILD_ID="\([^"]*\)"/\1/p' "$rel" | head -n1)
+		sed -i 's/^NAME="OpenWrt"/NAME="ABSNet OS"/' "$rel"
+		sed -i 's/^ID="openwrt"/ID="absnet"/' "$rel"
+		sed -i "s|^PRETTY_NAME=\"OpenWrt.*\"|PRETTY_NAME=\"ABSNet OS${rev:+ $rev}\"|" "$rel"
+		sed -i 's/^OPENWRT_DEVICE_MANUFACTURER="OpenWrt"/OPENWRT_DEVICE_MANUFACTURER="ABSNet"/' "$rel"
+		sed -i "s|^OPENWRT_RELEASE=\"OpenWrt.*\"|OPENWRT_RELEASE=\"ABSNet OS ${rev:-SNAPSHOT}\"|" "$rel"
+		sed -i 's|https://openwrt\.org/|https://absnet.local/|g; s|https://downloads\.openwrt\.org/|https://absnet.local/|g; s|https://bugs\.openwrt\.org/|https://absnet.local/|g; s|https://forum\.openwrt\.org/|https://absnet.local/|g' "$rel"
+	fi
+done
+
+if [ -n "$def_repo" ] && uci -q get cortex-update.settings >/dev/null 2>&1; then
+	cur_repo=$(uci -q get cortex-update.settings.repo || true)
+	if [ -z "$cur_repo" ] || [ "$cur_repo" = "ONLINESOLUTIONS0/Nokia-OpenWrt" ]; then
+		[ "$cur_repo" != "$def_repo" ] && uci -q set cortex-update.settings.repo="$def_repo" && uci -q commit cortex-update
+	fi
+fi
+
+if [ -f /www/index.html ] && grep -q 'LuCI - Lua Configuration Interface' /www/index.html 2>/dev/null; then
+	sed -i 's/LuCI - Lua Configuration Interface/ABSNet OS - Router Panel/' /www/index.html
+fi
+
+exit 0
